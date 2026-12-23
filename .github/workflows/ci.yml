@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install homeassistant==2026.12.3
+          CONSTRAINTS="$(python -c "import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")"
+          pip install -c "$CONSTRAINTS" -r requirements_test.txt
+
+      - name: Validate JSON manifests and translations
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest = json.loads(Path("custom_components/iaqualink/manifest.json").read_text())
+          hacs = json.loads(Path("hacs.json").read_text())
+          strings = json.loads(Path("custom_components/iaqualink/strings.json").read_text())
+          translations = json.loads(Path("custom_components/iaqualink/translations/en.json").read_text())
+
+          required_manifest = {
+              "domain",
+              "name",
+              "documentation",
+              "issue_tracker",
+              "codeowners",
+              "version",
+              "requirements",
+          }
+          missing = required_manifest - manifest.keys()
+          if missing:
+              raise SystemExit(f"manifest.json missing keys: {sorted(missing)}")
+          if manifest["version"] != "0.8.0-custom.1":
+              raise SystemExit("manifest.json version must be 0.8.0-custom.1")
+          if manifest["requirements"] != ["iaqualink==0.8.0", "h2==4.4.1"]:
+              raise SystemExit("manifest.json requirements mismatch")
+          if hacs.get("name") != "iAquaLink (TCX / 0.8.0)":
+              raise SystemExit("hacs.json name mismatch")
+          if hacs.get("render_readme") is not True:
+              raise SystemExit("hacs.json render_readme must be true")
+
+          def walk(value, path="$"):
+              if isinstance(value, dict):
+                  for key, child in value.items():
+                      walk(child, f"{path}.{key}")
+              elif isinstance(value, list):
+                  for index, child in enumerate(value):
+                      walk(child, f"{path}[{index}]")
+              elif isinstance(value, str) and "[%key:" in value:
+                  raise SystemExit(f"Unresolved translation key at {path}: {value}")
+
+          walk(translations)
+          if strings["config"]["step"]["user"]["title"] != translations["config"]["step"]["user"]["title"]:
+              raise SystemExit("translations/en.json drifted from strings.json titles")
+          print("JSON manifests and translations are valid")
+          PY
+
+      - name: Run tests
+        run: pytest -q

@@ -1,0 +1,17 @@
+{
+  "domain": "iaqualink",
+  "name": "Jandy iAquaLink",
+  "categories": ["water.pools_spas"],
+  "codeowners": ["@flz"],
+  "config_flow": true,
+  "connectivity": ["cloud"],
+  "dhcp": [{ "hostname": "iaqualink-*" }],
+  "documentation": "https://github.com/chayelheinsen/ha-iaqualink-tcx",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/chayelheinsen/ha-iaqualink-tcx/issues",
+  "loggers": ["iaqualink"],
+  "requirements": ["iaqualink==0.8.0", "h2==4.4.1"],
+  "single_config_entry": true,
+  "version": "0.8.0-custom.1"
+}
