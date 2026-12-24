@@ -37,7 +37,7 @@ def test_manifest_required_fields() -> None:
     manifest = _load(MANIFEST_PATH)
     assert manifest["domain"] == "iaqualink"
     assert manifest["name"] == "Jandy iAquaLink"
-    assert manifest["version"] == "0.8.0-custom.1"
+    assert manifest["version"] == "0.8.0-custom.2"
     assert manifest["documentation"] == "https://github.com/chayelheinsen/ha-iaqualink-tcx"
     assert (
         manifest["issue_tracker"]
