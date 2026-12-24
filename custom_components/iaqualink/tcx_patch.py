@@ -1,14 +1,17 @@
-"""Patch iaqualink 0.8.0 TCX writes so Home Assistant surfaces failures.
+"""Patch iaqualink 0.8.0 TCX writes so Home Assistant uses the cloud payload.
 
 iaqualink 0.8.0 sends TCX StateController frames with the desired-state
-delta inlined next to ``clientToken``, and ``AqualinkClient.send_ws_frame``
-treats a missing or error ack as a debug-only best-effort wait. The cloud
-then ignores the write while Home Assistant still returns success.
+delta inlined next to ``clientToken``. The cloud expects
+``{"state": {"desired": delta}}``.
 
 This module replaces ``TcxStateSubscription._send_command_frame`` (inherited
 by ``TcxSystem``) with a version that wraps the delta as
-``{"state": {"desired": delta}}`` and raises ``AqualinkServiceException``
-when the cloud returns an error frame or no ack arrives in time.
+``{"state": {"desired": delta}}``. After the frame is sent, the helper waits
+briefly for an optional cloud ack. Live TCX hardware often closes the
+one-shot command socket without sending an ack, so a timeout or clean
+disconnect after send is treated as success. Connect/send failures,
+malformed acks, and explicit error frames still raise
+``AqualinkServiceException``.
 """
 
 from __future__ import annotations
@@ -19,7 +22,10 @@ from typing import Any
 
 from httpx_ws import WebSocketDisconnect, WebSocketInvalidTypeReceived
 from iaqualink.const import AQUALINK_WS_URL, WS_ACK_TIMEOUT
-from iaqualink.exception import AqualinkServiceException
+from iaqualink.exception import (
+    AqualinkServiceException,
+    AqualinkServiceUnauthorizedException,
+)
 from iaqualink.systems.tcx.system import TcxSystem
 from iaqualink.systems.tcx.ws import TcxStateSubscription
 from iaqualink.utils.reauth import send_with_reauth_retry
@@ -60,7 +66,11 @@ async def _patched_send_command_frame(
     action: str,
     delta: dict[str, Any],
 ) -> None:
-    """Send a TCX StateController frame and require a successful cloud ack."""
+    """Send a wrapped TCX StateController frame and inspect any cloud ack.
+
+    A missing optional ack returns cleanly so Home Assistant can refresh
+    entity state. Explicit cloud error frames still raise.
+    """
     frame = {
         "version": 1,
         "action": action,
@@ -73,6 +83,8 @@ async def _patched_send_command_frame(
         },
     }
     ack = await _send_ws_frame_and_wait_for_ack(self.aqualink, frame)
+    if ack is None:
+        return
     error_detail = _ack_error_detail(ack)
     if error_detail is not None:
         _LOGGER.error(
@@ -91,37 +103,88 @@ async def _send_ws_frame_and_wait_for_ack(
     frame: dict[str, Any],
     *,
     ack_timeout: float = WS_ACK_TIMEOUT,
-) -> dict[str, Any]:
-    """Send a command frame and return the parsed ack, or raise.
+) -> dict[str, Any] | None:
+    """Send a command frame and return the parsed ack when the cloud sends one.
 
     ``AqualinkClient.send_ws_frame`` in iaqualink 0.8.0 has the signature
     ``(url, frame, *, ack_timeout=WS_ACK_TIMEOUT) -> None``. It opens a
     one-shot WebSocket, best-effort waits for an ack, and swallows timeout
-    and disconnect errors. This helper is the equivalent ack path that
-    actually inspects the result.
+    and disconnect errors. This helper inspects a returned ack when one
+    arrives. A timeout or clean disconnect after send returns ``None``.
+    Connect/send failures, non-JSON acks, and non-object acks raise
+    ``AqualinkServiceException``.
     """
 
-    async def do_send() -> dict[str, Any]:
-        async with client.ws_connect(AQUALINK_WS_URL) as ws:
-            await ws.send_text(json.dumps(frame))
-            try:
-                raw_ack = await ws.receive_text(timeout=ack_timeout)
-            except (
-                TimeoutError,
-                WebSocketDisconnect,
-                WebSocketInvalidTypeReceived,
-            ) as exc:
-                _LOGGER.error(
-                    "TCX write failed for %s action %s: no cloud ack within %.1fs (%s)",
-                    frame.get("target"),
-                    frame.get("action"),
-                    ack_timeout,
-                    type(exc).__name__,
-                )
-                raise AqualinkServiceException(
-                    "TCX write failed: no cloud acknowledgement within "
-                    f"{ack_timeout:.1f}s"
-                ) from exc
+    async def do_send() -> dict[str, Any] | None:
+        raw_ack: str | None = None
+        ack_missing = False
+        try:
+            async with client.ws_connect(AQUALINK_WS_URL) as ws:
+                try:
+                    await ws.send_text(json.dumps(frame))
+                except AqualinkServiceUnauthorizedException:
+                    raise
+                except AqualinkServiceException:
+                    raise
+                except Exception as exc:
+                    _LOGGER.error(
+                        "TCX write failed for %s action %s: could not send command frame (%s)",
+                        frame.get("target"),
+                        frame.get("action"),
+                        type(exc).__name__,
+                    )
+                    raise AqualinkServiceException(
+                        "TCX write failed: could not send command frame"
+                    ) from exc
+
+                try:
+                    raw_ack = await ws.receive_text(timeout=ack_timeout)
+                except TimeoutError:
+                    _LOGGER.debug(
+                        "TCX write for %s action %s: no optional cloud ack within %.1fs",
+                        frame.get("target"),
+                        frame.get("action"),
+                        ack_timeout,
+                    )
+                    ack_missing = True
+                except WebSocketDisconnect:
+                    _LOGGER.debug(
+                        "TCX write for %s action %s: command socket closed after send without an ack",
+                        frame.get("target"),
+                        frame.get("action"),
+                    )
+                    ack_missing = True
+                except WebSocketInvalidTypeReceived as exc:
+                    _LOGGER.error(
+                        "TCX write failed for %s action %s: cloud ack was not a text frame",
+                        frame.get("target"),
+                        frame.get("action"),
+                    )
+                    raise AqualinkServiceException(
+                        "TCX write failed: cloud acknowledgement was not a text frame"
+                    ) from exc
+        except AqualinkServiceUnauthorizedException:
+            raise
+        except AqualinkServiceException:
+            raise
+        except Exception as exc:
+            # A timeout or clean disconnect after send can also surface while
+            # the one-shot socket is closing. Treat that as a missing optional
+            # ack. Failures before send still raise.
+            if ack_missing:
+                return None
+            _LOGGER.error(
+                "TCX write failed for %s action %s: could not open command socket (%s)",
+                frame.get("target"),
+                frame.get("action"),
+                type(exc).__name__,
+            )
+            raise AqualinkServiceException(
+                "TCX write failed: could not open command socket"
+            ) from exc
+
+        if ack_missing or raw_ack is None:
+            return None
 
         try:
             ack = json.loads(raw_ack)

@@ -122,14 +122,14 @@ tests/                         # Packaging and mocked TCX integration tests
 
 The integration Python is kept aligned with `flz/home-assistant@iaqualink-master` so a future upstream bump stays a copy-and-repackage exercise. Packaging changes unique to this override are:
 
-- `manifest.json` version `0.8.0-custom.2`, documentation, issue tracker, and requirements `iaqualink==0.8.0` plus `h2==4.4.1`
+- `manifest.json` version `0.8.0-custom.3`, documentation, issue tracker, and requirements `iaqualink==0.8.0` plus `h2==4.4.1`
 - `translations/en.json` with every `[%key:...%]` reference resolved, because custom components cannot use Home Assistant Core’s build-time key expansion
 
 ### Patches
 
 `iaqualink==0.8.0` sends TCX writes as WebSocket `StateController` frames whose `payload` is the raw desired-state delta plus `clientToken`. The cloud expects `{"state": {"desired": <delta>}, "clientToken": ...}`. The library also treats a missing or error acknowledgement as a debug-only best-effort wait, so Home Assistant can return success while the controller never changes.
 
-`custom_components/iaqualink/tcx_patch.py` is applied from `__init__.py` before setup. It wraps the TCX write payload, waits for the cloud ack, logs a clear error, and raises `AqualinkServiceException` when the cloud returns an error frame or no ack arrives within the library timeout. The patch is idempotent across config-entry reloads.
+`custom_components/iaqualink/tcx_patch.py` is applied from `__init__.py` before setup. It wraps the TCX write payload and waits briefly for an optional cloud ack. Live TCX hardware often does not send an ack on the one-shot command socket; a timeout or clean disconnect after send is logged at debug level and treated as success so Home Assistant can refresh entity state. Explicit cloud error frames, malformed acks, and WebSocket connect/send failures still log and raise `AqualinkServiceException`. The patch is idempotent across config-entry reloads.
 
 ## Development
 
@@ -143,7 +143,7 @@ pip install -c .venv/lib/python3.14/site-packages/homeassistant/package_constrai
 pytest
 ```
 
-Tests cover manifest and `hacs.json` validity, resolved translations, integration setup, coordinator refresh, `SystemStatus` / `UnsupportedSystem` handling, TCX entity creation against mocked `iaqualink==0.8.0` objects, and the TCX write-frame patch (desired-state payload, missing ack, cloud error frames, and idempotent application).
+Tests cover manifest and `hacs.json` validity, resolved translations, integration setup, coordinator refresh, `SystemStatus` / `UnsupportedSystem` handling, TCX entity creation against mocked `iaqualink==0.8.0` objects, and the TCX write-frame patch (desired-state payload, optional missing ack, cloud error frames, malformed acks, and idempotent application).
 
 ## Attribution
 
