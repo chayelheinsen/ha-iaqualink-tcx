@@ -40,9 +40,12 @@ from homeassistant.util.ssl import SSL_ALPN_HTTP11_HTTP2
 from .const import DOMAIN
 from .coordinator import AqualinkDataUpdateCoordinator
 from .entity import AqualinkEntity
+from .tcx_patch import apply_tcx_write_patch
 from .utils import error_detail
 
 _LOGGER = logging.getLogger(__name__)
+
+apply_tcx_write_patch()
 
 ATTR_CONFIG = "config"
 PARALLEL_UPDATES = 0
@@ -124,6 +127,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: AqualinkConfigEntry) -> None:
     """Set up Aqualink from a config entry."""
+    apply_tcx_write_patch()
     username = entry.data[CONF_USERNAME]
     password = entry.data[CONF_PASSWORD]
 
