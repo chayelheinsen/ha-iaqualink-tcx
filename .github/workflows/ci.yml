@@ -44,8 +44,8 @@ jobs:
           missing = required_manifest - manifest.keys()
           if missing:
               raise SystemExit(f"manifest.json missing keys: {sorted(missing)}")
-          if manifest["version"] != "0.8.0-custom.2":
-              raise SystemExit("manifest.json version must be 0.8.0-custom.2")
+          if manifest["version"] != "0.8.0-custom.3":
+              raise SystemExit("manifest.json version must be 0.8.0-custom.3")
           if manifest["requirements"] != ["iaqualink==0.8.0", "h2==4.4.1"]:
               raise SystemExit("manifest.json requirements mismatch")
           if hacs.get("name") != "iAquaLink (TCX / 0.8.0)":
